@@ -339,6 +339,46 @@ static void windows_adaptive_schedule_border(struct border* border,
 // Loaded via dlsym in main.c
 extern CFArrayRef (*JBSLSWindowIteratorGetCornerRadii)(CFTypeRef);
 
+// Returns the window's own corner radius, or 0 when WindowServer doesn't
+// report one, as it doesn't for windows near a rounded screen corner.
+static int32_t windows_iterator_corner_radius(CFTypeRef iterator) {
+  if (!JBSLSWindowIteratorGetCornerRadii) return 0;
+
+  CFArrayRef radii_ref = JBSLSWindowIteratorGetCornerRadii(iterator);
+  if (!radii_ref) return 0;
+
+  int32_t radius = 0;
+  if (CFArrayGetCount(radii_ref) > 0) {
+    CFNumberRef value = CFArrayGetValueAtIndex(radii_ref, 0);
+    if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
+      CFNumberGetValue(value, kCFNumberSInt32Type, &radius);
+    }
+  }
+  CFRelease(radii_ref);
+  return radius;
+}
+
+int32_t windows_query_corner_radius(int cid, uint32_t wid) {
+  CFArrayRef target_ref = cfarray_of_cfnumbers(&wid,
+                                               sizeof(uint32_t),
+                                               1,
+                                               kCFNumberSInt32Type);
+  if (!target_ref) return 0;
+
+  int32_t radius = 0;
+  CFTypeRef query = SLSWindowQueryWindows(cid, target_ref, 0x0);
+  if (query) {
+    CFTypeRef iterator = SLSWindowQueryResultCopyWindows(query);
+    if (iterator && SLSWindowIteratorAdvance(iterator)) {
+      radius = windows_iterator_corner_radius(iterator);
+    }
+    if (iterator) CFRelease(iterator);
+    CFRelease(query);
+  }
+  CFRelease(target_ref);
+  return radius;
+}
+
 static bool window_in_list(struct table* list, char* app_name) {
   if (table_find(list, app_name)) return true;
   return false;
@@ -492,23 +532,12 @@ static bool windows_window_create_internal(struct table* windows,
             window_created = true;
           }
 
-          int32_t radius = 0;
-
-          // Determine window corner radius
-          if (JBSLSWindowIteratorGetCornerRadii) {
-            CFArrayRef radii_ref = JBSLSWindowIteratorGetCornerRadii(iterator);
-            if (radii_ref && CFArrayGetCount(radii_ref) > 0) {
-              CFNumberRef value = CFArrayGetValueAtIndex(radii_ref, 0);
-              if (value && CFGetTypeID(value) == CFNumberGetTypeID()) {
-                CFNumberGetValue(value, kCFNumberSInt32Type, &radius);
-              }
-            }
-            if (radii_ref) CFRelease(radii_ref);
+          int32_t radius = windows_iterator_corner_radius(iterator);
+          if (radius > 0) {
+            border_set_radius(border, radius);
+          } else if (border->radius <= 0.f) {
+            border_set_radius(border, border_fallback_radius());
           }
-          radius = radius > 0 ? radius : 9;
-
-          border->radius = radius;
-          border->inner_radius = radius + 1;
           border->target_wid = wid;
           border->sid = sid;
           // Creation only prepares an unfocused helper. The central resolver

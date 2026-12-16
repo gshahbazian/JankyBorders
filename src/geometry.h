@@ -60,20 +60,115 @@ static inline CGFloat border_geometry_corner_radius(CGFloat base_radius,
   return radius > 0.0 ? radius : 0.0;
 }
 
-static inline struct border_corner_radii border_geometry_corner_radii(
+static inline struct border_corner_radii border_geometry_uniform_radii(
+    CGFloat radius) {
+  return (struct border_corner_radii) { radius, radius, radius, radius };
+}
+
+static inline struct border_corner_radii border_geometry_corner_radii_from(
     CGRect outer,
     CGRect inner,
-    CGFloat base_radius) {
+    struct border_corner_radii base_radii) {
   CGFloat left = CGRectGetMinX(inner) - CGRectGetMinX(outer);
   CGFloat right = CGRectGetMaxX(outer) - CGRectGetMaxX(inner);
   CGFloat top = CGRectGetMinY(inner) - CGRectGetMinY(outer);
   CGFloat bottom = CGRectGetMaxY(outer) - CGRectGetMaxY(inner);
 
   return (struct border_corner_radii) {
-    .top_left = border_geometry_corner_radius(base_radius, left, top),
-    .top_right = border_geometry_corner_radius(base_radius, right, top),
-    .bottom_right = border_geometry_corner_radius(base_radius, right, bottom),
-    .bottom_left = border_geometry_corner_radius(base_radius, left, bottom),
+    .top_left = border_geometry_corner_radius(base_radii.top_left,
+                                              left,
+                                              top),
+    .top_right = border_geometry_corner_radius(base_radii.top_right,
+                                               right,
+                                               top),
+    .bottom_right = border_geometry_corner_radius(base_radii.bottom_right,
+                                                  right,
+                                                  bottom),
+    .bottom_left = border_geometry_corner_radius(base_radii.bottom_left,
+                                                 left,
+                                                 bottom),
+  };
+}
+
+static inline struct border_corner_radii border_geometry_corner_radii(
+    CGRect outer,
+    CGRect inner,
+    CGFloat base_radius) {
+  return border_geometry_corner_radii_from(
+      outer,
+      inner,
+      border_geometry_uniform_radii(base_radius));
+}
+
+// On displays with rounded corners, macOS widens a window's corner as it
+// nears a screen corner. Measured on macOS 27 with a PROLED MacBook Pro, the
+// corner matches the screen's radius when flush and shrinks by half a point
+// for each point of gap, using the larger of the two gaps, until it reaches
+// the window's own radius.
+#define BORDER_SCREEN_CORNER_FALLOFF 0.5
+
+static inline CGFloat border_geometry_screen_corner_radius(
+    CGFloat window_radius,
+    CGFloat screen_radius,
+    CGFloat horizontal_gap,
+    CGFloat vertical_gap) {
+  CGFloat gap = horizontal_gap > vertical_gap
+                ? horizontal_gap
+                : vertical_gap;
+  if (gap < 0.0) gap = 0.0;
+
+  CGFloat widened = screen_radius - gap * BORDER_SCREEN_CORNER_FALLOFF;
+  return widened > window_radius ? widened : window_radius;
+}
+
+// Window and display frames use global coordinates, where y grows downward,
+// so top_left is the corner a person sees at the top left.
+static inline struct border_corner_radii border_geometry_window_corner_radii(
+    CGRect window_frame,
+    CGRect display_frame,
+    struct border_corner_radii screen_radii,
+    CGFloat window_radius) {
+  if (CGRectIsNull(display_frame) || CGRectIsEmpty(display_frame)) {
+    return border_geometry_uniform_radii(window_radius);
+  }
+
+  CGFloat left = CGRectGetMinX(window_frame) - CGRectGetMinX(display_frame);
+  CGFloat right = CGRectGetMaxX(display_frame) - CGRectGetMaxX(window_frame);
+  CGFloat top = CGRectGetMinY(window_frame) - CGRectGetMinY(display_frame);
+  CGFloat bottom = CGRectGetMaxY(display_frame)
+                   - CGRectGetMaxY(window_frame);
+
+  return (struct border_corner_radii) {
+    .top_left = border_geometry_screen_corner_radius(window_radius,
+                                                     screen_radii.top_left,
+                                                     left,
+                                                     top),
+    .top_right = border_geometry_screen_corner_radius(window_radius,
+                                                      screen_radii.top_right,
+                                                      right,
+                                                      top),
+    .bottom_right = border_geometry_screen_corner_radius(
+        window_radius,
+        screen_radii.bottom_right,
+        right,
+        bottom),
+    .bottom_left = border_geometry_screen_corner_radius(
+        window_radius,
+        screen_radii.bottom_left,
+        left,
+        bottom),
+  };
+}
+
+// Border drawing contexts put the origin at the bottom left, so the corner
+// at the top of the screen is at the maximum y of the path.
+static inline struct border_corner_radii border_geometry_flip_vertical(
+    struct border_corner_radii radii) {
+  return (struct border_corner_radii) {
+    .top_left = radii.bottom_left,
+    .top_right = radii.bottom_right,
+    .bottom_right = radii.top_right,
+    .bottom_left = radii.top_left,
   };
 }
 

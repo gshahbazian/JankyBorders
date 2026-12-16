@@ -104,10 +104,12 @@ static bool border_check_too_small(struct border* border, CGRect window_frame) {
   return false;
 }
 
-static CGRect border_display_frame(CGRect window_frame) {
+static CGRect border_display_frame(CGRect window_frame,
+                                   CGDirectDisplayID* display_id) {
   enum { BORDER_MAX_ACTIVE_DISPLAYS = 32 };
   CGDirectDisplayID display_ids[BORDER_MAX_ACTIVE_DISPLAYS];
   uint32_t display_count = 0;
+  *display_id = kCGNullDirectDisplay;
   if (CGGetActiveDisplayList(BORDER_MAX_ACTIVE_DISPLAYS,
                              display_ids,
                              &display_count) != kCGErrorSuccess
@@ -120,9 +122,75 @@ static CGRect border_display_frame(CGRect window_frame) {
     display_frames[i] = CGDisplayBounds(display_ids[i]);
   }
 
-  return border_geometry_select_display(window_frame,
-                                        display_frames,
-                                        display_count);
+  CGRect selected = border_geometry_select_display(window_frame,
+                                                   display_frames,
+                                                   display_count);
+  for (uint32_t i = 0; i < display_count; ++i) {
+    if (CGRectEqualToRect(selected, display_frames[i])) {
+      *display_id = display_ids[i];
+      break;
+    }
+  }
+  return selected;
+}
+
+static struct border_corner_radii border_display_corner_radii(
+    CGDirectDisplayID display_id) {
+  struct border_corner_radii radii = border_geometry_uniform_radii(0.0);
+  if (!SLSDisplayGetCornerRadii || display_id == kCGNullDirectDisplay) {
+    return radii;
+  }
+
+  double top_left = 0.0;
+  double top_right = 0.0;
+  double bottom_right = 0.0;
+  double bottom_left = 0.0;
+  if (SLSDisplayGetCornerRadii(display_id,
+                               &top_left,
+                               &top_right,
+                               &bottom_right,
+                               &bottom_left) != kCGErrorSuccess) {
+    return radii;
+  }
+
+  radii.top_left = top_left;
+  radii.top_right = top_right;
+  radii.bottom_right = bottom_right;
+  radii.bottom_left = bottom_left;
+  return radii;
+}
+
+void border_set_radius(struct border* border, float radius) {
+  border->radius = radius;
+  border->inner_radius = radius + 1.f;
+}
+
+static struct border_corner_radii border_window_corner_radii(
+    struct border* border,
+    CGRect window_frame,
+    CGRect display_frame,
+    CGDirectDisplayID display_id) {
+  if (border->is_proxy) return border_geometry_uniform_radii(border->radius);
+
+  // WindowServer only reports the radius while the window is away from a
+  // rounded screen corner, so keep the last value it gave.
+  int32_t radius = windows_query_corner_radius(border->cid,
+                                               border->target_wid);
+  if (radius > 0) border_set_radius(border, radius);
+
+  return border_geometry_window_corner_radii(
+      window_frame,
+      display_frame,
+      border_display_corner_radii(display_id),
+      border->radius);
+}
+
+static bool border_corner_radii_equal(struct border_corner_radii a,
+                                      struct border_corner_radii b) {
+  return a.top_left == b.top_left
+         && a.top_right == b.top_right
+         && a.bottom_right == b.bottom_right
+         && a.bottom_left == b.bottom_left;
 }
 
 static bool border_calculate_bounds(struct border* border, CGRect* frame, struct settings* settings) {
@@ -143,12 +211,23 @@ static bool border_calculate_bounds(struct border* border, CGRect* frame, struct
   }
 
   border->target_bounds = window_frame;
-  CGRect display_frame = settings->border_position == BORDER_POSITION_AUTO
-                         ? border_display_frame(window_frame)
-                         : CGRectNull;
-  struct border_geometry geometry = border_geometry_calculate(
+  CGDirectDisplayID display_id = kCGNullDirectDisplay;
+  CGRect display_frame = border_display_frame(window_frame, &display_id);
+  struct border_corner_radii corner_radii = border_window_corner_radii(
+      border,
       window_frame,
       display_frame,
+      display_id);
+  if (!border_corner_radii_equal(border->corner_radii, corner_radii)) {
+    border->corner_radii = corner_radii;
+    border->needs_redraw = true;
+  }
+
+  struct border_geometry geometry = border_geometry_calculate(
+      window_frame,
+      settings->border_position == BORDER_POSITION_AUTO
+      ? display_frame
+      : CGRectNull,
       settings->border_width,
       BORDER_PADDING,
       settings->border_position);
@@ -355,6 +434,9 @@ static bool border_draw(struct border* border,
   CGContextClearRect(border->context, frame);
 
   CGRect path_rect = border->path_bounds;
+  struct border_corner_radii window_radii =
+      border_geometry_flip_vertical(border->corner_radii);
+
   inner_clip_path = CGPathCreateMutable();
   if (!inner_clip_path) goto draw_failed;
   if (settings->border_style == BORDER_STYLE_SQUARE) {
@@ -364,15 +446,15 @@ static bool border_draw(struct border* border,
     if (settings->border_position == BORDER_POSITION_AUTO
         && border->inset_edges == 0) {
       clip_radii = (struct border_corner_radii) {
-        border->inner_radius,
-        border->inner_radius,
-        border->inner_radius,
-        border->inner_radius,
+        window_radii.top_left + 1.0,
+        window_radii.top_right + 1.0,
+        window_radii.bottom_right + 1.0,
+        window_radii.bottom_left + 1.0,
       };
     } else {
-      clip_radii = border_geometry_corner_radii(border->drawing_bounds,
-                                                border->clip_bounds,
-                                                border->radius);
+      clip_radii = border_geometry_corner_radii_from(border->drawing_bounds,
+                                                     border->clip_bounds,
+                                                     window_radii);
     }
     if (!border_add_rounded_rect(inner_clip_path,
                                  border->clip_bounds,
@@ -388,17 +470,18 @@ static bool border_draw(struct border* border,
 
   bool square = settings->border_style == BORDER_STYLE_SQUARE;
   float inset = -settings->border_width / 2.f;
-  float corner_radius = settings->border_style == BORDER_STYLE_ROUND_UNIFORM
-                        ? 9.0
-                        : border->radius;
+  struct border_corner_radii corner_radii =
+      settings->border_style == BORDER_STYLE_ROUND_UNIFORM
+      ? border_geometry_uniform_radii(9.0)
+      : window_radii;
 
   if (square) {
     border_path = drawing_create_rect_path(path_rect, inset);
   } else {
-    struct border_corner_radii path_radii = border_geometry_corner_radii(
+    struct border_corner_radii path_radii = border_geometry_corner_radii_from(
         border->drawing_bounds,
         path_rect,
-        corner_radius);
+        corner_radii);
     CGMutablePathRef rounded_path = CGPathCreateMutable();
     if (!border_add_rounded_rect(rounded_path, path_rect, path_radii)) {
       if (rounded_path) CFRelease(rounded_path);

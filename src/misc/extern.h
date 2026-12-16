@@ -19,6 +19,14 @@ extern CGError SLSNewConnection(int zero, int *cid);
 extern CGError SLSReleaseConnection(int cid);
 extern CGError SLSWindowIsOrderedIn(int cid, uint32_t wid, bool* shown);
 extern CGError SLSGetWindowBounds(int cid, uint32_t wid, CGRect *frame);
+// Corner radii of a display's glass, 0 for square corners. Older macOS
+// releases don't have it, so check that it is non-NULL before calling.
+extern CGError SLSDisplayGetCornerRadii(uint32_t did,
+                                        double* top_left,
+                                        double* top_right,
+                                        double* bottom_right,
+                                        double* bottom_left)
+    __attribute__((weak_import));
 extern CGError CGSNewRegionWithRect(CGRect *rect, CFTypeRef *outRegion);
 extern CGError SLSNewWindow(int cid, int type, float x, float y, CFTypeRef region, uint32_t *wid);
 extern CGError SLSNewWindowWithOpaqueShapeAndContext(int cid, int type, CFTypeRef region, CFTypeRef opaque_shape, int options, uint64_t *tags, float x, float y, int tag_size, uint32_t *wid, void *context);

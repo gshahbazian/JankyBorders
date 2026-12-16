@@ -163,6 +163,50 @@ static void test_corner_radii_follow_each_inset_edge(void) {
   assert(close_enough(radii.bottom_right, 6));
 }
 
+static void test_window_corners_widen_near_screen_corners(void) {
+  CGRect display = CGRectMake(0, 0, 1512, 993);
+  struct border_corner_radii screen = border_geometry_uniform_radii(31);
+
+  // Tiled 12pt from the sides, 49pt from the top, 13pt from the bottom.
+  struct border_corner_radii radii = border_geometry_window_corner_radii(
+      CGRectMake(12, 49, 1488, 931), display, screen, 16);
+  assert(close_enough(radii.top_left, 16));
+  assert(close_enough(radii.top_right, 16));
+  assert(close_enough(radii.bottom_right, 24.5));
+  assert(close_enough(radii.bottom_left, 24.5));
+
+  // Flush against the screen corner takes the screen's full radius.
+  radii = border_geometry_window_corner_radii(
+      CGRectMake(0, 500, 600, 493), display, screen, 16);
+  assert(close_enough(radii.bottom_left, 31));
+  assert(close_enough(radii.bottom_right, 16));
+
+  // The larger gap decides: 4pt from the side but 16pt from the bottom.
+  radii = border_geometry_window_corner_radii(
+      CGRectMake(4, 500, 600, 477), display, screen, 16);
+  assert(close_enough(radii.bottom_left, 23));
+
+  // Far from every corner keeps the window's own radius.
+  radii = border_geometry_window_corner_radii(
+      CGRectMake(200, 200, 400, 400), display, screen, 16);
+  assert(close_enough(radii.top_left, 16));
+  assert(close_enough(radii.bottom_right, 16));
+
+  // Without a display, every corner keeps the window's own radius.
+  radii = border_geometry_window_corner_radii(
+      CGRectMake(0, 0, 100, 100), CGRectNull, screen, 16);
+  assert(close_enough(radii.top_left, 16));
+}
+
+static void test_flip_vertical_swaps_top_and_bottom(void) {
+  struct border_corner_radii flipped = border_geometry_flip_vertical(
+      (struct border_corner_radii) { 1, 2, 3, 4 });
+  assert(close_enough(flipped.top_left, 4));
+  assert(close_enough(flipped.top_right, 3));
+  assert(close_enough(flipped.bottom_right, 2));
+  assert(close_enough(flipped.bottom_left, 1));
+}
+
 int main(void) {
   test_position_parser_is_exact();
   test_selects_display_with_largest_intersection();
@@ -170,6 +214,8 @@ int main(void) {
   test_auto_insets_each_overflowing_edge();
   test_explicit_positions_have_full_width_geometry();
   test_corner_radii_follow_each_inset_edge();
+  test_window_corners_widen_near_screen_corners();
+  test_flip_vertical_swaps_top_and_bottom();
   puts("geometry tests passed");
   return 0;
 }

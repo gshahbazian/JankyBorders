@@ -111,6 +111,9 @@ struct border {
 
   float radius;
   float inner_radius;
+  // The radius macOS draws at each corner of the window, which widens near a
+  // rounded screen corner. Uses global orientation: top_left is on screen top.
+  struct border_corner_radii corner_radii;
 
   CGPoint origin;
   CGRect frame;
@@ -149,6 +152,14 @@ void border_retry_space_migration(struct border* border);
 bool border_update(struct border* border, bool try_async);
 void border_hide(struct border* border);
 void border_unhide(struct border* border);
+void border_set_radius(struct border* border, float radius);
+
+// The window radius to assume until WindowServer reports one. Windows near a
+// rounded screen corner never report theirs, so this is often what is used.
+static inline float border_fallback_radius(void) {
+  if (__builtin_available(macOS 26.0, *)) return 16.f;
+  return 9.f;
+}
 void border_adaptive_fallback_colors(
     struct border* border,
     uint32_t colors[ADAPTIVE_COLOR_SIDE_COUNT]);
